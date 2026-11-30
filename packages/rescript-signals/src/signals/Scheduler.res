@@ -475,12 +475,9 @@ let runEffectBodyUntraced = (observer: Core.observer): unit => {
     cleanup()
   | None => ()
   }
-  // An effect that read a value not there yet is waiting, not failing: it has
-  // subscribed to what it read, and runs again when that changes.
-  observer.cleanup = switch observer.run() {
-  | cleanup => cleanup
-  | exception Core.NotReady => None
-  }
+  // A run that throws leaves no cleanup. That includes `NotReady`, which the
+  // callers below take as the run ending normally (see `retrackLiveEffect`).
+  observer.cleanup = observer.run()
 }
 
 let runEffectBody = (observer: Core.observer): unit =>
@@ -490,7 +487,10 @@ let runEffectBody = (observer: Core.observer): unit =>
       runEffectBodyUntraced(observer)
     } catch {
     | exn =>
-      Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=true)
+      Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=switch exn {
+        | Core.NotReady => false
+        | _ => true
+        })
       throw(exn)
     }
     Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=false)
@@ -550,9 +550,25 @@ and retrackLiveEffect = (observer: Core.observer): unit => {
     Debug.runStart(Obj.magic(observer))
   }
 
-  try {
-    runEffectBodyUntraced(observer)
+  // An effect that read a value not there yet is waiting, not failing: it has
+  // subscribed to what it read, and runs again when that changes. So
+  // `NotReady` ends the run like a normal return. Caught here, in the run's
+  // one `try`, rather than around the body, which would put a second one on
+  // every run.
+  switch runEffectBodyUntraced(observer) {
+  | () => ()
+  | exception Core.NotReady => ()
+  | exception exn =>
+    currentObserver := prev
+    currentObserverDepCursor := prevCursor
+    currentTrackingVersion.contents = previousTrackingVersion
+    if debug {
+      Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=true)
+    }
+    throw(exn)
+  }
 
+  {
     // After run: unlink stale deps (version != current)
     let link = ref(observer.firstDep)
     while link.contents !== None {
@@ -579,15 +595,6 @@ and retrackLiveEffect = (observer: Core.observer): unit => {
     if debug {
       Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=false)
     }
-  } catch {
-  | exn =>
-    currentObserver := prev
-    currentObserverDepCursor := prevCursor
-    currentTrackingVersion.contents = previousTrackingVersion
-    if debug {
-      Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=true)
-    }
-    throw(exn)
   }
 
   if oldLevel == 0 {
