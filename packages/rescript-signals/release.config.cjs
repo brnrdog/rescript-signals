@@ -1,5 +1,7 @@
 module.exports = {
-  branches: ["main"],
+  // `beta` publishes prereleases (4.0.0-beta.1, ...) under npm's `beta`
+  // dist-tag, leaving `latest` on main's releases.
+  branches: ["main", { name: "beta", prerelease: true }],
   tagFormat: "rescript-signals-v${version}",
   plugins: [
     ["@semantic-release/commit-analyzer", {
