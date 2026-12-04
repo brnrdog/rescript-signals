@@ -83,6 +83,31 @@ version (so the fetch in flight is ignored when it lands) and writes `next`
 through the same path a fetch settles through. It exists for optimistic
 updates, and so that Xote's `Resource.mutate` can sit on an async value.
 
+### Equality cutoffs reach past the next computed
+
+A write marks every computed downstream dirty, however far, and an attached
+dirty computed used to recompute on its next read. An `~equals` computed whose
+recompute came out the same stopped its *effects* from running, but the
+computeds behind it stayed dirty and recomputed anyway. For an async value
+behind such a cutoff, that recompute is a duplicate fetch.
+
+So a write now marks a computed it reaches directly as dirty, and one it
+reaches through a computed that might come out unchanged (one with a custom
+`equals`, or one that is itself only being checked) as dirty plus
+`flag_check`: stale only if a source turns out to have moved. A plain computed
+always counts as changed when it recomputes, so what is behind it is marked
+plainly dirty, as before; a check there would only cost time. Reading a checked computed (and the
+scheduler's queue of `~equals` computeds) first brings its sources up to date
+and compares their versions with the ones it read (`sourcesChanged`); it
+recomputes only if one moved. To make that comparison, a computed now records
+each source's version every time it reads it, where it used to do so only
+while detached. A computed a recompute did change marks its dependents dirty
+for certain, without the check.
+
+A property test compares every node with a from-scratch evaluation of the
+graph after each step, so a recompute skipped wrongly shows up as a mismatch
+rather than as a stale value that agrees with itself.
+
 ### `NotReady` in effects
 
 `runEffectBodyUntraced` catches `NotReady`: the run ends with no cleanup, having

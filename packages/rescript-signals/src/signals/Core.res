@@ -40,6 +40,12 @@ let flag_status = 224
 // settled, successful computed carry none of these bits.
 @inline
 let flag_slow_read = 233
+// Set with `flag_dirty` on a computed that a write reached only through
+// another computed, which has not recomputed yet: it is stale only if one of
+// its sources turns out to have changed once brought up to date. A computed
+// the write reaches directly is plainly dirty, without this bit.
+@inline
+let flag_check = 256
 
 // Thrown by a read of an async value that has none yet, and by a read of
 // anything computed from one. Effects and computeds treat it as "not yet":

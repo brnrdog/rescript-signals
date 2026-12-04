@@ -87,11 +87,9 @@ let addComputedToPending = (subs: Core.subs): unit => {
 // Track a dependency from a computed (subs tracks subs)
 let trackDepFromComputed = (computedSubs: Core.subs, sourceSubs: Core.subs): unit => {
   let computedObserver: Core.observer = Obj.magic(computedSubs)
-  // Dependency reuse below stays exactly as cheap as it was before detaching
-  // existed: lastSourceVersion is not maintained here at all. Only a detached
-  // computed reads it, and ensureComputedFresh stamps the whole chain right
-  // after a detached recompute, which is O(deps) on a path that already ran the
-  // compute function.
+  // Every path below records the source's version as this run reads it
+  // (`lastSourceVersion`): a computed that may be stale compares against it to
+  // learn whether a source really moved (see `sourcesChanged`).
 
   if computedSubs.firstDep === None {
     let newLink: Core.link = Core.makeLink(sourceSubs, computedObserver)
@@ -114,12 +112,14 @@ let trackDepFromComputed = (computedSubs: Core.subs, sourceSubs: Core.subs): uni
     | Some(cursor) =>
       if cursor.subs === sourceSubs && cursor.observer === computedObserver {
         cursor.lastTrackedVersion = currentVersion
+        cursor.lastSourceVersion = sourceSubs.version
         fastPathFound.contents = true
       } else {
         switch cursor.nextDep {
         | Some(nextDep) =>
           if nextDep.subs === sourceSubs && nextDep.observer === computedObserver {
             nextDep.lastTrackedVersion = currentVersion
+            nextDep.lastSourceVersion = sourceSubs.version
             currentComputedDepCursor := Some(nextDep)
             fastPathFound.contents = true
           }
@@ -134,6 +134,7 @@ let trackDepFromComputed = (computedSubs: Core.subs, sourceSubs: Core.subs): uni
       | Some(lastSubLink) =>
         if lastSubLink.lastTrackedVersion === currentVersion && lastSubLink.observer === computedObserver {
           lastSubLink.lastTrackedVersion = currentVersion
+          lastSubLink.lastSourceVersion = sourceSubs.version
           currentComputedDepCursor := Some(lastSubLink)
           fastPathFound.contents = true
         }
@@ -151,6 +152,7 @@ let trackDepFromComputed = (computedSubs: Core.subs, sourceSubs: Core.subs): uni
         | Some(l) =>
           if l.subs === sourceSubs {
             l.lastTrackedVersion = currentVersion
+            l.lastSourceVersion = sourceSubs.version
             foundLink := Some(l)
             found := true
           } else {
@@ -410,6 +412,7 @@ let runComputedCycle = (subs: Core.subs, ~clearPending: bool): unit => {
     }
 
     Core.clearSubsDirty(subs)
+    Core.clearFlag(subs, Core.flag_check)
     subs.lastGlobalVersion = Core.globalVersion.contents
     if debug {
       Debug.runEnd(Obj.magic(subs), ~changed=subs.version !== previousVersion, ~threw=Core.isErrored(subs))
@@ -423,8 +426,10 @@ let runComputedCycle = (subs: Core.subs, ~clearPending: bool): unit => {
         | Some(l) =>
           let linkedSubs = (Obj.magic(l.observer): Core.subs)
           if Core.isComputed(linkedSubs) {
-            // Mark downstream computed dirty (lazy propagation).
+            // Mark downstream computed dirty (lazy propagation). This one did
+            // change, so they are stale for certain, not maybe.
             Core.setSubsDirty(linkedSubs)
+            Core.clearFlag(linkedSubs, Core.flag_check)
           } else {
             // Effects get queued for execution unless this effect is already running.
             switch currentObserver.contents {
@@ -456,10 +461,103 @@ let runComputedCycle = (subs: Core.subs, ~clearPending: bool): unit => {
   }
 }
 
+let recomputeAndLevel = (subs: Core.subs): unit => {
+  let oldLevel = subs.level
+  runComputedCycle(subs, ~clearPending=false)
+
+  if oldLevel == 0 {
+    subs.level = computeSubsLevel(subs)
+  }
+}
+
+// Record where every source stands right now. A detached computed receives no
+// notifications, so these stamps are the only thing that later tells it whether
+// anything actually moved.
+let stampSources = (s: Core.subs): unit => {
+  let link = ref(s.firstDep)
+  while link.contents !== None {
+    switch link.contents {
+    | Some(l) =>
+      l.lastSourceVersion = l.subs.version
+      link := l.nextDep
+    | None => ()
+    }
+  }
+}
+
+// Ensure a computed signal is fresh before reading (with link reuse).
+// Plain signals and settled computeds carry no flags in the mask, so the common
+// read costs a single test - the same as before computeds could detach.
+let rec ensureComputedFresh = (subs: Core.subs): unit => {
+  if Int.bitwiseAnd(subs.flags, Core.flag_needs_settle) !== 0 && Core.isComputed(subs) {
+    let detached = Core.isDetached(subs)
+    if Core.isSubsDirty(subs) {
+      // An attached computed hears about every write, so a set dirty flag is
+      // authoritative. A detached one is told this way too, when it was marked
+      // before detaching or has never been computed.
+      if !detached && subs.lastGlobalVersion === Core.globalVersion.contents {
+        // Dirty without a newer global write means stale dirty flag only.
+        Core.clearSubsDirty(subs)
+        Core.clearFlag(subs, Core.flag_check)
+      } else if Int.bitwiseAnd(subs.flags, Core.flag_check) !== 0 && !sourcesChanged(subs) {
+        // Reached through a computed that came out the same: nothing it read
+        // moved, so the cached result stands.
+        Core.clearSubsDirty(subs)
+        Core.clearFlag(subs, Core.flag_check)
+        subs.lastGlobalVersion = Core.globalVersion.contents
+      } else {
+        recomputeAndLevel(subs)
+        if detached {
+          stampSources(subs)
+        }
+      }
+    } else if subs.lastGlobalVersion !== Core.globalVersion.contents {
+      // Detached (the mask left nothing else it could be), so being un-dirty
+      // proves nothing. No write anywhere since the last compute is the cheap
+      // way out; otherwise compare each source against its recorded version.
+      if sourcesChanged(subs) {
+        recomputeAndLevel(subs)
+        stampSources(subs)
+      } else {
+        // Verified fresh - re-stamp so the next read takes the cheap path.
+        subs.lastGlobalVersion = Core.globalVersion.contents
+      }
+    }
+  }
+}
+
+// Whether any source of a cold computed has moved since it was last read.
+// A source that is itself a cold computed has to be settled first.
+and sourcesChanged = (s: Core.subs): bool => {
+  let changed = ref(false)
+  let link = ref(s.firstDep)
+  while link.contents !== None && !changed.contents {
+    switch link.contents {
+    | Some(l) =>
+      ensureComputedFresh(l.subs)
+      if l.subs.version !== l.lastSourceVersion {
+        changed := true
+      } else {
+        link := l.nextDep
+      }
+    | None => ()
+    }
+  }
+  changed.contents
+}
+
 // Retrack a computed (recompute with link reuse)
 let retrackComputed = (s: Core.subs): unit => {
   let oldLevel = s.level
-  runComputedCycle(s, ~clearPending=true)
+  if Int.bitwiseAnd(s.flags, Core.flag_check) !== 0 && !sourcesChanged(s) {
+    // Queued only to see whether it changes, and nothing it read did.
+    Core.clearSubsPending(s)
+    Core.clearSubsDirty(s)
+    Core.clearFlag(s, Core.flag_check)
+    s.lastGlobalVersion = Core.globalVersion.contents
+  } else {
+    runComputedCycle(s, ~clearPending=true)
+  }
 
   if oldLevel == 0 {
     s.level = computeSubsLevel(s)
@@ -685,6 +783,18 @@ let notifySubs = (subs: Core.subs): unit => {
     let i = ref(0)
     while i.contents < dirtyQueue->Array.length {
       let currentSubs = dirtyQueue->Array.get(i.contents)
+      // The node that changed is first in the queue: its own subscribers are
+      // stale for certain. Further down, a subscriber is only maybe stale when
+      // the computed it is reached through might come out unchanged: one with
+      // a custom `equals`, or one that is itself only maybe stale. A plain
+      // computed always counts as changed when it recomputes, so a check
+      // behind it could never save anything.
+      let maybe = switch currentSubs {
+      | Some(s) =>
+        i.contents > 0 &&
+          (s.deferEffectsUntilRecompute || Int.bitwiseAnd(s.flags, Core.flag_check) !== 0)
+      | None => false
+      }
       i := i.contents + 1
       switch currentSubs {
       | None => ()
@@ -699,7 +809,14 @@ let notifySubs = (subs: Core.subs): unit => {
               // It's a computed - mark dirty and propagate transitively
               if !Core.isSubsDirty(linkedSubs) {
                 Core.setSubsDirty(linkedSubs)
+                if maybe {
+                  Core.setFlag(linkedSubs, Core.flag_check)
+                }
                 dirtyQueue->Array.push(linkedSubs)->ignore
+              } else if !maybe {
+                // Already marked through another path, maybe as a check: a
+                // path that changes it for certain makes it certain.
+                Core.clearFlag(linkedSubs, Core.flag_check)
               }
             } else {
               // It's an effect.
@@ -727,84 +844,6 @@ let notifySubs = (subs: Core.subs): unit => {
   if (pendingEffects->Array.length > 0 || pendingComputedSubs->Array.length > 0) && !flushing.contents {
     flush()
   }
-}
-
-let recomputeAndLevel = (subs: Core.subs): unit => {
-  let oldLevel = subs.level
-  runComputedCycle(subs, ~clearPending=false)
-
-  if oldLevel == 0 {
-    subs.level = computeSubsLevel(subs)
-  }
-}
-
-// Record where every source stands right now. A detached computed receives no
-// notifications, so these stamps are the only thing that later tells it whether
-// anything actually moved.
-let stampSources = (s: Core.subs): unit => {
-  let link = ref(s.firstDep)
-  while link.contents !== None {
-    switch link.contents {
-    | Some(l) =>
-      l.lastSourceVersion = l.subs.version
-      link := l.nextDep
-    | None => ()
-    }
-  }
-}
-
-// Ensure a computed signal is fresh before reading (with link reuse).
-// Plain signals and settled computeds carry no flags in the mask, so the common
-// read costs a single test - the same as before computeds could detach.
-let rec ensureComputedFresh = (subs: Core.subs): unit => {
-  if Int.bitwiseAnd(subs.flags, Core.flag_needs_settle) !== 0 && Core.isComputed(subs) {
-    let detached = Core.isDetached(subs)
-    if Core.isSubsDirty(subs) {
-      // An attached computed hears about every write, so a set dirty flag is
-      // authoritative. A detached one is told this way too, when it was marked
-      // before detaching or has never been computed.
-      if !detached && subs.lastGlobalVersion === Core.globalVersion.contents {
-        // Dirty without a newer global write means stale dirty flag only.
-        Core.clearSubsDirty(subs)
-      } else {
-        recomputeAndLevel(subs)
-        if detached {
-          stampSources(subs)
-        }
-      }
-    } else if subs.lastGlobalVersion !== Core.globalVersion.contents {
-      // Detached (the mask left nothing else it could be), so being un-dirty
-      // proves nothing. No write anywhere since the last compute is the cheap
-      // way out; otherwise compare each source against its recorded version.
-      if sourcesChanged(subs) {
-        recomputeAndLevel(subs)
-        stampSources(subs)
-      } else {
-        // Verified fresh - re-stamp so the next read takes the cheap path.
-        subs.lastGlobalVersion = Core.globalVersion.contents
-      }
-    }
-  }
-}
-
-// Whether any source of a cold computed has moved since it was last read.
-// A source that is itself a cold computed has to be settled first.
-and sourcesChanged = (s: Core.subs): bool => {
-  let changed = ref(false)
-  let link = ref(s.firstDep)
-  while link.contents !== None && !changed.contents {
-    switch link.contents {
-    | Some(l) =>
-      ensureComputedFresh(l.subs)
-      if l.subs.version !== l.lastSourceVersion {
-        changed := true
-      } else {
-        link := l.nextDep
-      }
-    | None => ()
-    }
-  }
-  changed.contents
 }
 
 // Schedule an effect for execution
