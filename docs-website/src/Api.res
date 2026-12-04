@@ -320,6 +320,18 @@ Effect.run(() => {
       ],
     },
     {
+      id: "async-mutate",
+      label: "Async.mutate",
+      signature: "Async.mutate(asyncValue, value): unit",
+      summary: "Sets an async value directly, as if a fetch had settled with it, and drops the fetch in flight.",
+      code: `Async.mutate(user, {...current, name: "Grace"})
+// readers see the new value at once; a late response is ignored
+saveUser(...)->Promise.thenResolve(() => Signal.update(version, v => v + 1))`,
+      notes: [
+        "For optimistic updates. The next change to what the fetch read fetches again. A signal that is not an async value is left alone.",
+      ],
+    },
+    {
       id: "async-is-pending",
       label: "Async.isPending",
       signature: "Async.isPending(fn): bool",

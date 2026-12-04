@@ -122,6 +122,8 @@ it in turn, then recomputes when the value arrives. An effect that ends in `NotR
 is waiting, not failing: it runs again once the value is there. While a later fetch is
 in flight, reads return the previous value, and `Async.isPending(fn)` tells whether
 `fn` read anything still loading. Only the latest fetch settles the value.
+`Async.mutate(value, next)` sets the value directly, for optimistic updates, and drops
+the fetch in flight.
 
 ### Batching and Untracked Reads
 

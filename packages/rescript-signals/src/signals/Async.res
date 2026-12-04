@@ -24,6 +24,10 @@ type tracker = {
   mutable hasValue: bool,
 }
 
+// Each async value's tracker, by the node it backs: how `mutate` reaches
+// the fetch state of a signal it is handed.
+let trackers: WeakMap.t<Core.subs, tracker> = WeakMap.make()
+
 // Write what a fetch settled with, and tell the readers. Nothing is
 // recomputed: the dependencies have not changed, only the value.
 let settle = (subs: Core.subs, tracker: tracker, outcome: result<Obj.t, Obj.t>): unit => {
@@ -58,6 +62,9 @@ let make = (fetch: unit => promise<'a>, ~name: option<string>=?): Signal.t<'a> =
     | Some(subs) => subs
     | None => panic("Async.make: run outside its own computation")
     }
+    if tracker.version == 0 {
+      trackers->WeakMap.set(subs, tracker)->ignore
+    }
     tracker.version = tracker.version + 1
     let version = tracker.version
     let promise = switch fetch() {
@@ -88,6 +95,19 @@ let make = (fetch: unit => promise<'a>, ~name: option<string>=?): Signal.t<'a> =
     }
   }, ~name?)
 }
+
+// Set an async value directly, as if a fetch had settled with `value`, and
+// drop the fetch in flight, whose result is then ignored. For optimistic
+// updates: the next change to what the fetch read fetches again. A signal
+// that is not an async value is left alone.
+let mutate = (signal: Signal.t<'a>, value: 'a): unit =>
+  switch trackers->WeakMap.get(signal.subs) {
+  | Some(tracker) => {
+      tracker.version = tracker.version + 1
+      settle(signal.subs, tracker, Ok(Obj.magic(value)))
+    }
+  | None => ()
+  }
 
 // Whether `fn` read anything that is not settled: an async value with a
 // fetch in flight, or a computed that read one. `fn` ending in `NotReady`

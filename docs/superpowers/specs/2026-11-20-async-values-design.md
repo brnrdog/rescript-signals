@@ -76,6 +76,13 @@ and leaves no value: the next fetch reads as `NotReady` until it settles, as Xot
 It is lazy, as computeds are: with nothing reading it, a dependency change fetches
 again at the next read. An attached one fetches again as soon as the change happens.
 
+### `Async.mutate`
+
+`Async.mutate(value, next)` settles an async value by hand: it bumps the
+version (so the fetch in flight is ignored when it lands) and writes `next`
+through the same path a fetch settles through. It exists for optimistic
+updates, and so that Xote's `Resource.mutate` can sit on an async value.
+
 ### `NotReady` in effects
 
 `runEffectBodyUntraced` catches `NotReady`: the run ends with no cleanup, having

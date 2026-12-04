@@ -215,6 +215,46 @@ let tests = Suite.async(
       }
       Assert.isTrue(threw)
     }),
+    Test.async("mutate sets the value and drops the fetch in flight", async () => {
+      let input = Signal.make("1")
+      let (user, fetches) = controlled(input)
+      watch(user)
+      let before = read(user)
+      Async.mutate(user, "optimistic")
+      let mutated = (read(user), Async.isPending(() => Signal.get(user)))
+      resolveNth(fetches, 0, "server")
+      await settle()
+      let afterLate = read(user)
+      Signal.set(input, "2")
+      resolveNth(fetches, 1, "fresh")
+      await settle()
+      Assert.combineResults([
+        Assert.equal(before, "not ready"),
+        Assert.equal(mutated, ("optimistic", false)),
+        Assert.equal(afterLate, "optimistic"),
+        Assert.equal(read(user), "fresh"),
+      ])
+    }),
+    Test.async("mutate clears a failure and wakes the readers", async () => {
+      let input = Signal.make("1")
+      let (user, fetches) = controlled(input)
+      let seen = []
+      Effect.run(() => {
+        seen->Array.push(read(user))->ignore
+        None
+      })
+      rejectNth(fetches, 0, Offline("down"))
+      await settle()
+      Async.mutate(user, "back")
+      Assert.equal(seen, ["not ready", "offline:down", "back"])
+    }),
+    Test.async("mutate leaves a signal that is not an async value alone", async () => {
+      let plain = Signal.make("a")
+      let derived = Computed.make(() => Signal.get(plain) ++ "!")
+      Async.mutate(plain, "b")
+      Async.mutate(derived, "c")
+      Assert.equal((Signal.peek(plain), Signal.peek(derived)), ("a", "a!"))
+    }),
     Test.async("an unread async value fetches again only when read", async () => {
       let input = Signal.make("1")
       let (user, fetches) = controlled(input)
