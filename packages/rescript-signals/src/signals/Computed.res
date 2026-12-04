@@ -28,6 +28,7 @@ let makeWith = (
   // first read rather than thrown from here, like any later run's.
   let prev = Scheduler.currentComputedSubs.contents
   let prevCursor = Scheduler.currentComputedDepCursor.contents
+  let loadingBefore = Scheduler.loadingReads.contents
   Scheduler.currentComputedSubs := Some(subs)
   let initialValue: 'a = switch compute() {
   | value => value
@@ -39,6 +40,9 @@ let makeWith = (
   }
   Scheduler.currentComputedSubs := prev
   Scheduler.currentComputedDepCursor := prevCursor
+  if Scheduler.loadingReads.contents > loadingBefore {
+    Core.setFlag(subs, Core.flag_deps_loading)
+  }
 
   let signal: Signal.t<'a> = {
     id,

@@ -278,6 +278,77 @@ disposer.dispose()
   closing: [],
 }
 
+let async = {
+  id: "async",
+  name: "Async",
+  lead: "An async value is a computed whose function returns a promise. What it reads before its first await is its dependencies; a change to one fetches again.",
+  entries: [
+    {
+      id: "async-make",
+      label: "Async.make",
+      signature: "Async.make(fetch, ~name=?): Signal.t<'a>",
+      summary: "A signal of what fetch resolves with. Until it first resolves, a read throws Async.NotReady.",
+      code: `let userId = Signal.make("1")
+
+let user = Async.make(() => fetchUser(Signal.get(userId)))
+
+// Read like any signal, in a computed or an effect
+let name = Computed.make(() => Signal.get(user).name)
+
+Signal.set(userId, "2") // fetches again; reads keep the old value meanwhile`,
+      notes: [
+        "Only the latest fetch settles the value; one that resolves late is ignored. Settling writes the value and tells the readers without running fetch again.",
+        "A fetch that rejects or throws is a failure: reads throw it until a dependency changes and a fetch succeeds.",
+        "Like any computed it is lazy: with nothing reading it, a dependency change fetches again at the next read.",
+      ],
+    },
+    {
+      id: "async-not-ready",
+      label: "Async.NotReady",
+      signature: "exception NotReady",
+      summary: "Thrown by a read of an async value that has no value yet, and of anything computed from one.",
+      code: `let greeting = Computed.make(() => "Hi " ++ Signal.get(user).name)
+// Throws NotReady while user loads, then recomputes with the value
+
+Effect.run(() => {
+  Console.log(Signal.get(greeting))
+  None
+})
+// Logs nothing until user has loaded: the effect waits`,
+      notes: [
+        "A computed holds NotReady like any failure. An effect that ends in it is not failing, only waiting: it runs again when what it read changes.",
+      ],
+    },
+    {
+      id: "async-mutate",
+      label: "Async.mutate",
+      signature: "Async.mutate(asyncValue, value): unit",
+      summary: "Sets an async value directly, as if a fetch had settled with it, and drops the fetch in flight.",
+      code: `Async.mutate(user, {...current, name: "Grace"})
+// readers see the new value at once; a late response is ignored
+saveUser(...)->Promise.thenResolve(() => Signal.update(version, v => v + 1))`,
+      notes: [
+        "For optimistic updates. The next change to what the fetch read fetches again. A signal that is not an async value is left alone.",
+      ],
+    },
+    {
+      id: "async-is-pending",
+      label: "Async.isPending",
+      signature: "Async.isPending(fn): bool",
+      summary: "Whether fn read anything still loading: a first load, or a fetch again.",
+      code: `Effect.run(() => {
+  let refreshing = Async.isPending(() => Signal.get(greeting))
+  setClass(toolbar, refreshing ? "dimmed" : "")
+  None
+})`,
+      notes: [
+        "Reads in fn are tracked as usual, so the effect or computed that asks is told again when the answer changes. A failure other than NotReady is thrown.",
+      ],
+    },
+  ],
+  closing: [],
+}
+
 let debug = {
   id: "debug",
   name: "Debug",
@@ -408,7 +479,7 @@ for (const copy of copies) {
 }
 
 /* The library itself. */
-let groups: array<group> = [signal, computed, effect]
+let groups: array<group> = [signal, computed, effect, async]
 
 /* Modules for tools rather than apps, documented after the main ones. */
 let tooling: array<group> = [debug]

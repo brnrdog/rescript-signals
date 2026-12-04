@@ -21,15 +21,31 @@ let flag_disposed = 16
 // read throws it again until a dependency changes and a run succeeds.
 @inline
 let flag_errored = 32
-// What a read has to look at after the value: an error to throw. A settled,
-// successful node carries none of these bits.
+// Set on an async computed while a fetch of its own is in flight.
 @inline
-let flag_status = 32
+let flag_fetching = 64
+// Set on a computed whose last run read something that was loading.
+@inline
+let flag_deps_loading = 128
+// Either loading bit: a read of such a node counts as reading something that
+// is not settled yet (see `Async.isPending`).
+@inline
+let flag_loading = 192
+// What a read has to look at after the value: an error to throw, or a loading
+// state to report. A settled, successful node carries none of these bits.
+@inline
+let flag_status = 224
 // Anything a read must do beyond tracking and returning the value: settle a
 // computed (dirty or detached), or look at its status. A plain signal and a
 // settled, successful computed carry none of these bits.
 @inline
-let flag_slow_read = 41
+let flag_slow_read = 233
+
+// Thrown by a read of an async value that has none yet, and by a read of
+// anything computed from one. Effects and computeds treat it as "not yet":
+// a computed holds it like any failure, and an effect that ends in it simply
+// waits for what it read to change.
+exception NotReady
 
 // Global tracking version
 let trackingVersion: ref<int> = ref(0)

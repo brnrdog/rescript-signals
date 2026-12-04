@@ -104,6 +104,27 @@ Effect.run(() => {
 })
 ```
 
+### Async values
+
+`Async.make` is a computed whose function returns a promise. What it reads before its
+first `await` is its dependencies, and a change to one fetches again:
+
+```rescript
+let userId = Signal.make("1")
+let user = Async.make(() => fetchUser(Signal.get(userId)))
+
+let greeting = Computed.make(() => "Hi " ++ Signal.get(user).name)
+```
+
+Until the first fetch settles there is no value, and a read throws `Async.NotReady`.
+To the rest of the graph that is an ordinary failure: `greeting` holds it and throws
+it in turn, then recomputes when the value arrives. An effect that ends in `NotReady`
+is waiting, not failing: it runs again once the value is there. While a later fetch is
+in flight, reads return the previous value, and `Async.isPending(fn)` tells whether
+`fn` read anything still loading. Only the latest fetch settles the value.
+`Async.mutate(value, next)` sets the value directly, for optimistic updates, and drops
+the fetch in flight.
+
 ### Batching and Untracked Reads
 
 Group multiple updates with `Signal.batch` to prevent redundant computations, or skip tracking inside an effect with `Signal.untrack`:

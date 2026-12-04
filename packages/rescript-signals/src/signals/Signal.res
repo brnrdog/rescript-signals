@@ -47,7 +47,7 @@ let makeForComputed = (initialValue: 'a, ~name: option<string>=?): t<'a> => {
 }
 
 // A read that has more to do than track and return: bring a computed up to
-// date, then throw what a failed one holds. Tracking
+// date, then count a loading node or throw what a failed one holds. Tracking
 // comes before the throw, so a reader of a failed computed hears when it
 // recovers.
 let getSlow = (signal: t<'a>): 'a => {

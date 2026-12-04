@@ -21,12 +21,21 @@ let pendingComputedNeedsSort: ref<bool> = ref(false)
 let lastEnqueuedEffectLevel: ref<int> = ref(0)
 let lastEnqueuedComputedLevel: ref<int> = ref(0)
 
-// After the value is read: throw what an errored node holds. Only reached
-// when the node carries a status bit.
-let readStatus = (subs: Core.subs): unit =>
+// How many reads so far found their node loading. A run compares it before
+// and after to learn whether it read anything unsettled; `Async.isPending`
+// does the same around the function it is given.
+let loadingReads: ref<int> = ref(0)
+
+// After the value is read: count a loading node, and throw what an errored
+// one holds. Only reached when the node carries a status bit.
+let readStatus = (subs: Core.subs): unit => {
+  if Int.bitwiseAnd(subs.flags, Core.flag_loading) !== 0 {
+    loadingReads := loadingReads.contents + 1
+  }
   if Core.isErrored(subs) {
     Core.throwValue(subs.error)
   }
+}
 
 // Queue for iterative dirty marking
 let dirtyQueue: array<Core.subs> = []
@@ -337,6 +346,7 @@ let runComputedCycle = (subs: Core.subs, ~clearPending: bool): unit => {
   }
 
   try {
+    let loadingBefore = loadingReads.contents
     switch subs.compute {
     | Some(compute) => {
         let cell: Core.cell<Obj.t> = Obj.magic(subs.cell)
@@ -373,6 +383,11 @@ let runComputedCycle = (subs: Core.subs, ~clearPending: bool): unit => {
         }
       }
     | None => ()
+    }
+    if loadingReads.contents > loadingBefore {
+      Core.setFlag(subs, Core.flag_deps_loading)
+    } else if Int.bitwiseAnd(subs.flags, Core.flag_deps_loading) !== 0 {
+      Core.clearFlag(subs, Core.flag_deps_loading)
     }
 
     // After compute: unlink stale deps (version != current)
@@ -460,6 +475,8 @@ let runEffectBodyUntraced = (observer: Core.observer): unit => {
     cleanup()
   | None => ()
   }
+  // A run that throws leaves no cleanup. That includes `NotReady`, which the
+  // callers below take as the run ending normally (see `retrackLiveEffect`).
   observer.cleanup = observer.run()
 }
 
@@ -470,7 +487,10 @@ let runEffectBody = (observer: Core.observer): unit =>
       runEffectBodyUntraced(observer)
     } catch {
     | exn =>
-      Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=true)
+      Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=switch exn {
+        | Core.NotReady => false
+        | _ => true
+        })
       throw(exn)
     }
     Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=false)
@@ -530,9 +550,25 @@ and retrackLiveEffect = (observer: Core.observer): unit => {
     Debug.runStart(Obj.magic(observer))
   }
 
-  try {
-    runEffectBodyUntraced(observer)
+  // An effect that read a value not there yet is waiting, not failing: it has
+  // subscribed to what it read, and runs again when that changes. So
+  // `NotReady` ends the run like a normal return. Caught here, in the run's
+  // one `try`, rather than around the body, which would put a second one on
+  // every run.
+  switch runEffectBodyUntraced(observer) {
+  | () => ()
+  | exception Core.NotReady => ()
+  | exception exn =>
+    currentObserver := prev
+    currentObserverDepCursor := prevCursor
+    currentTrackingVersion.contents = previousTrackingVersion
+    if debug {
+      Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=true)
+    }
+    throw(exn)
+  }
 
+  {
     // After run: unlink stale deps (version != current)
     let link = ref(observer.firstDep)
     while link.contents !== None {
@@ -559,15 +595,6 @@ and retrackLiveEffect = (observer: Core.observer): unit => {
     if debug {
       Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=false)
     }
-  } catch {
-  | exn =>
-    currentObserver := prev
-    currentObserverDepCursor := prevCursor
-    currentTrackingVersion.contents = previousTrackingVersion
-    if debug {
-      Debug.runEnd(Obj.magic(observer), ~changed=true, ~threw=true)
-    }
-    throw(exn)
   }
 
   if oldLevel == 0 {

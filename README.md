@@ -101,6 +101,19 @@ let disposer = Effect.runWithDispose(() => {
 disposer.dispose()
 ```
 
+### Async values
+
+`Async.make` is a computed whose function returns a promise; what it reads before its
+first `await` is its dependencies. Until the first fetch settles, a read throws
+`Async.NotReady`, which a computed holds like any failure and an effect simply waits
+out. Later fetches keep the previous value readable, and `Async.isPending(fn)` tells
+whether `fn` read anything still loading.
+
+```rescript
+let user = Async.make(() => fetchUser(Signal.get(userId)))
+let greeting = Computed.make(() => "Hi " ++ Signal.get(user).name)
+```
+
 ### Batching and Untracked Reads
 
 Group multiple updates with `Signal.batch` to prevent redundant computations, or skip tracking inside an effect with `Signal.untrack`:

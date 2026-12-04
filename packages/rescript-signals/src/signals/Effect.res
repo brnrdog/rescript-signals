@@ -13,12 +13,16 @@ let runWithDisposer = (fn: unit => option<unit => unit>, ~name: option<string>=?
   let prev = Scheduler.currentObserver.contents
   Scheduler.currentObserver := Some(observer)
 
-  try {
-    Scheduler.runEffectBody(observer)
+  // `NotReady` ends the first run like a normal return: the effect waits for
+  // what it read (see `Scheduler.retrackLiveEffect`).
+  switch Scheduler.runEffectBody(observer) {
+  | () =>
     Core.clearDirty(observer)
     Scheduler.currentObserver := prev
-  } catch {
-  | exn =>
+  | exception Core.NotReady =>
+    Core.clearDirty(observer)
+    Scheduler.currentObserver := prev
+  | exception exn =>
     Scheduler.currentObserver := prev
     throw(exn)
   }
