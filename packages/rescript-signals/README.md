@@ -87,6 +87,11 @@ A computed you create and drop holds nothing open and adds no cost to writes on 
 sources. `Computed.dispose` exists to detach one that still has subscribers; it stays
 usable afterwards, since the next read rebuilds its dependencies.
 
+A failure is a result like any other. If the function throws, the computed holds what
+it threw, and every read throws it again until something the function read changes.
+`Computed.make` itself never throws, and a reader is subscribed before the failure is
+thrown, so an effect that read a failed computed runs again when it recovers.
+
 ### Effect
 
 Side-effect functions that re-run when dependencies change. Effects execute immediately and track any signals read during execution.

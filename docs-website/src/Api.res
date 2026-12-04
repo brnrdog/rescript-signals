@@ -165,6 +165,24 @@ Signal.peek(doubled) // reads without recording one`,
       ],
     },
     {
+      id: "computed-failure",
+      label: "When fn throws",
+      signature: "Signal.get(computed) // throws what fn threw",
+      summary: "A failure is a result: the computed holds it, and every read throws it again.",
+      code: `let parsed = Computed.make(() => parseInt(Signal.get(input)))
+// Computed.make does not throw, even if the first run fails
+
+Signal.set(input, "not a number")
+Signal.get(parsed) // throws what parseInt threw
+
+Signal.set(input, "42")
+Signal.get(parsed) // 42`,
+      notes: [
+        "fn runs again only when something it read before failing changes, not on every read. A reader is subscribed before the failure is thrown, so an effect that read a failed computed runs again when it recovers.",
+        "A JavaScript error is thrown again as itself, not wrapped.",
+      ],
+    },
+    {
       id: "computed-dispose",
       label: "Computed.dispose",
       signature: "Computed.dispose(computed): unit",
@@ -191,6 +209,10 @@ Signal.get(doubled)`,
     (
       "Self-releasing",
       "A computed attaches to its sources only while it has a subscriber. Deriving a value inline is safe: one you drop keeps nothing alive and costs its sources nothing on write.",
+    ),
+    (
+      "Fails like a value",
+      "A failure is cached like a result: thrown by every read until a dependency changes, and passed on to whatever is computed from it.",
     ),
     (
       "Glitch-free",

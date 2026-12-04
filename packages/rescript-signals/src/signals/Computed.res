@@ -22,20 +22,23 @@ let makeWith = (
     Debug.runStart(Obj.magic(subs))
   }
 
-  // Initial computation under tracking to establish dependencies
+  // Initial computation under tracking to establish dependencies. Lighter
+  // than a recompute cycle: nothing to sweep, nothing downstream to notify,
+  // and the level waits for the first recompute. A failure is held for the
+  // first read rather than thrown from here, like any later run's.
   let prev = Scheduler.currentComputedSubs.contents
+  let prevCursor = Scheduler.currentComputedDepCursor.contents
   Scheduler.currentComputedSubs := Some(subs)
-  let initialValue = try {
-    compute()
-  } catch {
-  | exn =>
-    Scheduler.currentComputedSubs := prev
-    if debug {
-      Debug.runEnd(Obj.magic(subs), ~changed=false, ~threw=true)
+  let initialValue: 'a = switch compute() {
+  | value => value
+  | exception exn => {
+      Core.setFlag(subs, Core.flag_errored)
+      subs.error = Core.thrownValue(exn)
+      Obj.magic(Core.noCell)
     }
-    throw(exn)
   }
   Scheduler.currentComputedSubs := prev
+  Scheduler.currentComputedDepCursor := prevCursor
 
   let signal: Signal.t<'a> = {
     id,
@@ -45,11 +48,13 @@ let makeWith = (
     subs,
   }
   subs.cell = Obj.magic(signal)
+  // One result so far: the first recompute compares against it.
+  subs.version = 1
   subs.lastGlobalVersion = Core.globalVersion.contents
   Core.clearSubsDirty(subs)
   // After the value is stored, so a hook can inspect it from RunEnd.
   if debug {
-    Debug.runEnd(Obj.magic(subs), ~changed=true, ~threw=false)
+    Debug.runEnd(Obj.magic(subs), ~changed=true, ~threw=Core.isErrored(subs))
   }
 
   signal

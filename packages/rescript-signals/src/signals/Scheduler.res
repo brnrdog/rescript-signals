@@ -21,6 +21,13 @@ let pendingComputedNeedsSort: ref<bool> = ref(false)
 let lastEnqueuedEffectLevel: ref<int> = ref(0)
 let lastEnqueuedComputedLevel: ref<int> = ref(0)
 
+// After the value is read: throw what an errored node holds. Only reached
+// when the node carries a status bit.
+let readStatus = (subs: Core.subs): unit =>
+  if Core.isErrored(subs) {
+    Core.throwValue(subs.error)
+  }
+
 // Queue for iterative dirty marking
 let dirtyQueue: array<Core.subs> = []
 
@@ -333,20 +340,35 @@ let runComputedCycle = (subs: Core.subs, ~clearPending: bool): unit => {
     switch subs.compute {
     | Some(compute) => {
         let cell: Core.cell<Obj.t> = Obj.magic(subs.cell)
-        let next = compute()
-        if subs.deferEffectsUntilRecompute {
-          // A custom equals decides whether anything downstream hears about it.
-          let changed = try {
-            !cell.equals(cell.value, next)
-          } catch {
-          | _ => true
+        switch compute() {
+        | next =>
+          let hadError = Core.isErrored(subs)
+          if hadError {
+            Core.clearFlag(subs, Core.flag_errored)
+            subs.error = Core.noCell
           }
+          // The first run, and a recovery from a failure, always count as a
+          // change; otherwise a custom equals decides whether anything
+          // downstream hears about it.
+          let changed =
+            !subs.deferEffectsUntilRecompute ||
+            previousVersion == 0 ||
+            hadError ||
+            try {
+              !cell.equals(cell.value, next)
+            } catch {
+            | _ => true
+            }
           if changed {
             cell.value = next
             subs.version = subs.version + 1
           }
-        } else {
-          cell.value = next
+        | exception exn =>
+          // A failure is a result like any other: held, thrown again by every
+          // read, and replaced by the next run, which only a change to what
+          // this run read before failing can cause.
+          Core.setFlag(subs, Core.flag_errored)
+          subs.error = Core.thrownValue(exn)
           subs.version = subs.version + 1
         }
       }
@@ -375,7 +397,7 @@ let runComputedCycle = (subs: Core.subs, ~clearPending: bool): unit => {
     Core.clearSubsDirty(subs)
     subs.lastGlobalVersion = Core.globalVersion.contents
     if debug {
-      Debug.runEnd(Obj.magic(subs), ~changed=subs.version !== previousVersion, ~threw=false)
+      Debug.runEnd(Obj.magic(subs), ~changed=subs.version !== previousVersion, ~threw=Core.isErrored(subs))
     }
 
     // Propagate only when computed output changed.
