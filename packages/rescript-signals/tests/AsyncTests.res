@@ -255,6 +255,29 @@ let tests = Suite.async(
       Async.mutate(derived, "c")
       Assert.equal((Signal.peek(plain), Signal.peek(derived)), ("a", "a!"))
     }),
+    Test.async("an async value behind an unchanged cutoff does not fetch again", async () => {
+      let source = Signal.make(1)
+      let bucket = Computed.make(() => Signal.get(source) / 10, ~equals=(a, b) => a == b)
+      let fetched = []
+      let value = Async.make(() => {
+        let b = Signal.get(bucket)
+        fetched->Array.push(b)->ignore
+        Promise.resolve(Int.toString(b))
+      })
+      watch(value)
+      await settle()
+      Signal.set(source, 2) // bucket stays 0
+      Signal.set(source, 3)
+      let _ = read(value)
+      let whileUnchanged = Array.copy(fetched)
+      Signal.set(source, 42)
+      await settle()
+      Assert.combineResults([
+        Assert.equal(whileUnchanged, [0]),
+        Assert.equal(fetched, [0, 4]),
+        Assert.equal(read(value), "4"),
+      ])
+    }),
     Test.async("an unread async value fetches again only when read", async () => {
       let input = Signal.make("1")
       let (user, fetches) = controlled(input)

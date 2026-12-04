@@ -83,6 +83,9 @@ let label = (value: Signal.t<int>) =>
   Computed.make(() => Signal.get(value)->Int.toString)
 ```
 
+An `~equals` on a computed stops the propagation at that computed: when a recompute
+comes out equal, nothing computed from it runs again, however far downstream.
+
 A computed you create and drop holds nothing open and adds no cost to writes on its
 sources. `Computed.dispose` exists to detach one that still has subscribers; it stays
 usable afterwards, since the next read rebuilds its dependencies.

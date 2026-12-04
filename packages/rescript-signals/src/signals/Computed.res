@@ -86,4 +86,6 @@ let dispose = (signal: Signal.t<'a>): unit => {
   Core.clearSubsDeps(subs)
   Core.markDetached(subs)
   Core.setSubsDirty(subs)
+  // With no dependencies left there is nothing to check: it must recompute.
+  Core.clearFlag(subs, Core.flag_check)
 }

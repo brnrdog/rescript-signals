@@ -237,6 +237,84 @@ let tests = Suite.make(
       disposer.dispose()
       result
     }),
+    Test.make("a computed behind an unchanged equality cutoff is not recomputed", () => {
+      let source = Signal.make(1)
+      let bucket = Computed.make(() => Signal.get(source) / 10, ~equals=(a, b) => a == b)
+      let runs = ref(0)
+      let doubled = Computed.make(() => {
+        runs := runs.contents + 1
+        Signal.get(bucket) * 2
+      })
+      let seen = []
+      Effect.run(() => {
+        seen->Array.push(Signal.get(doubled))->ignore
+        None
+      })
+      Signal.set(source, 2) // bucket stays 0
+      Signal.set(source, 3) // still 0
+      let runsWhileUnchanged = runs.contents
+      Signal.set(source, 25) // bucket becomes 2
+      Signal.set(source, 26) // and stays 2: no recompute after a change either
+      Assert.combineResults([
+        Assert.equal(runsWhileUnchanged, 1, ~message="no recompute while the cutoff holds"),
+        Assert.equal(runs.contents, 2),
+        Assert.equal(Signal.peek(doubled), 4),
+        Assert.equal(seen->Array.at(-1), Some(4)),
+      ])
+    }),
+    Test.make("a computed with another changed source still recomputes past a cutoff", () => {
+      let source = Signal.make(1)
+      let other = Signal.make(100)
+      let bucket = Computed.make(() => Signal.get(source) / 10, ~equals=(a, b) => a == b)
+      let runs = ref(0)
+      let sum = Computed.make(() => {
+        runs := runs.contents + 1
+        Signal.get(bucket) + Signal.get(other)
+      })
+      Effect.run(() => {
+        let _ = Signal.get(sum)
+        None
+      })
+      Signal.batch(() => {
+        Signal.set(source, 2) // bucket unchanged
+        Signal.set(other, 200) // but this changed
+      })
+      Assert.combineResults([Assert.equal(runs.contents, 2), Assert.equal(Signal.peek(sum), 200)])
+    }),
+    Test.make("a cutoff two computeds up still stops the recompute", () => {
+      let source = Signal.make(1)
+      let bucket = Computed.make(() => Signal.get(source) / 10, ~equals=(a, b) => a == b)
+      let plusOne = Computed.make(() => Signal.get(bucket) + 1)
+      let runs = ref(0)
+      let label = Computed.make(() => {
+        runs := runs.contents + 1
+        Int.toString(Signal.get(plusOne))
+      })
+      Effect.run(() => {
+        let _ = Signal.get(label)
+        None
+      })
+      Signal.set(source, 2)
+      Signal.set(source, 15)
+      Assert.combineResults([Assert.equal(runs.contents, 2), Assert.equal(Signal.peek(label), "2")])
+    }),
+    Test.make("a computed that detaches while maybe stale still sees a later change", () => {
+      let source = Signal.make(1)
+      let bucket = Computed.make(() => Signal.get(source) / 10, ~equals=(a, b) => a == b)
+      let label = Computed.make(() => Int.toString(Signal.get(bucket)))
+      let watcher = Effect.runWithDisposer(() => {
+        let _ = Signal.get(label)
+        None
+      })
+      // Marked maybe-stale by the write, then detached before anything reads it.
+      Signal.batch(() => {
+        Signal.set(source, 2)
+        watcher.dispose()
+      })
+      // Detached, so nothing tells it about this one.
+      Signal.set(source, 35)
+      Assert.equal(Signal.peek(label), "3")
+    }),
     Test.make("computed equality with array length", () => {
       let items = Signal.make([1, 2, 3])
       let recomputeCount = ref(0)

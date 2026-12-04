@@ -83,6 +83,38 @@ version (so the fetch in flight is ignored when it lands) and writes `next`
 through the same path a fetch settles through. It exists for optimistic
 updates, and so that Xote's `Resource.mutate` can sit on an async value.
 
+### Equality cutoffs reach past the next computed
+
+A write marks every computed downstream dirty, however far, and an attached
+dirty computed used to recompute on its next read. An `~equals` computed whose
+recompute came out the same stopped its *effects* from running, but the
+computeds behind it stayed dirty and recomputed anyway. For an async value
+behind such a cutoff, that recompute is a duplicate fetch.
+
+So a write now marks a computed it reaches directly as dirty, and one it
+reaches through a computed that might come out unchanged (one with a custom
+`equals`, or one that is itself only being checked) as dirty plus
+`flag_check`: stale only if a source turns out to have moved. A plain computed
+always counts as changed when it recomputes, so what is behind it is marked
+plainly dirty, as before; a check there would only cost time.
+
+A computed whose recompute did change marks its dependents dirty for certain,
+which clears their `flag_check`. So reading a checked computed (and the
+scheduler's queue of `~equals` computeds) brings its sources up to date one by
+one, stopping as soon as its flag is gone (`checkSources`): if the flag
+survives every source, nothing it read moved, and it is marked clean without
+running. No per-read version stamps are needed, so the read path costs what it
+did. A detached computed has no subscriptions for a change to propagate
+through, and keeps the version comparison it already used (`sourcesChanged`).
+
+A first version stored each source's version on every read and compared
+versions instead. It cost 15–25% on the diamond, broad, triangle and
+`cellx1000` benchmarks; the flag check does not.
+
+A property test compares every node with a from-scratch evaluation of the
+graph after each step, so a recompute skipped wrongly shows up as a mismatch
+rather than as a stale value that agrees with itself.
+
 ### `NotReady` in effects
 
 `runEffectBodyUntraced` catches `NotReady`: the run ends with no cleanup, having
