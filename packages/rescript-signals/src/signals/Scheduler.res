@@ -87,9 +87,10 @@ let addComputedToPending = (subs: Core.subs): unit => {
 // Track a dependency from a computed (subs tracks subs)
 let trackDepFromComputed = (computedSubs: Core.subs, sourceSubs: Core.subs): unit => {
   let computedObserver: Core.observer = Obj.magic(computedSubs)
-  // Every path below records the source's version as this run reads it
-  // (`lastSourceVersion`): a computed that may be stale compares against it to
-  // learn whether a source really moved (see `sourcesChanged`).
+  // Dependency reuse below stays cheap: lastSourceVersion is not maintained on
+  // it. Only a detached computed reads it, and ensureComputedFresh stamps the
+  // whole chain right after a detached recompute. An attached computed that
+  // may be stale learns whether a source moved another way (`checkSources`).
 
   if computedSubs.firstDep === None {
     let newLink: Core.link = Core.makeLink(sourceSubs, computedObserver)
@@ -112,14 +113,12 @@ let trackDepFromComputed = (computedSubs: Core.subs, sourceSubs: Core.subs): uni
     | Some(cursor) =>
       if cursor.subs === sourceSubs && cursor.observer === computedObserver {
         cursor.lastTrackedVersion = currentVersion
-        cursor.lastSourceVersion = sourceSubs.version
         fastPathFound.contents = true
       } else {
         switch cursor.nextDep {
         | Some(nextDep) =>
           if nextDep.subs === sourceSubs && nextDep.observer === computedObserver {
             nextDep.lastTrackedVersion = currentVersion
-            nextDep.lastSourceVersion = sourceSubs.version
             currentComputedDepCursor := Some(nextDep)
             fastPathFound.contents = true
           }
@@ -134,7 +133,6 @@ let trackDepFromComputed = (computedSubs: Core.subs, sourceSubs: Core.subs): uni
       | Some(lastSubLink) =>
         if lastSubLink.lastTrackedVersion === currentVersion && lastSubLink.observer === computedObserver {
           lastSubLink.lastTrackedVersion = currentVersion
-          lastSubLink.lastSourceVersion = sourceSubs.version
           currentComputedDepCursor := Some(lastSubLink)
           fastPathFound.contents = true
         }
@@ -152,7 +150,6 @@ let trackDepFromComputed = (computedSubs: Core.subs, sourceSubs: Core.subs): uni
         | Some(l) =>
           if l.subs === sourceSubs {
             l.lastTrackedVersion = currentVersion
-            l.lastSourceVersion = sourceSubs.version
             foundLink := Some(l)
             found := true
           } else {
@@ -499,7 +496,9 @@ let rec ensureComputedFresh = (subs: Core.subs): unit => {
         // Dirty without a newer global write means stale dirty flag only.
         Core.clearSubsDirty(subs)
         Core.clearFlag(subs, Core.flag_check)
-      } else if Int.bitwiseAnd(subs.flags, Core.flag_check) !== 0 && !sourcesChanged(subs) {
+      } else if (
+        !detached && Int.bitwiseAnd(subs.flags, Core.flag_check) !== 0 && !checkSources(subs)
+      ) {
         // Reached through a computed that came out the same: nothing it read
         // moved, so the cached result stands.
         Core.clearSubsDirty(subs)
@@ -528,6 +527,25 @@ let rec ensureComputedFresh = (subs: Core.subs): unit => {
 
 // Whether any source of a cold computed has moved since it was last read.
 // A source that is itself a cold computed has to be settled first.
+// Whether anything an attached, maybe-stale computed reads has changed. Each
+// source is brought up to date in turn; a source whose recompute comes out
+// changed marks its dependents plainly dirty (`runComputedCycle`), which
+// clears this one's check flag. So the flag surviving every source means
+// nothing moved, and the cached result stands. No versions are compared,
+// so reads need not record any.
+and checkSources = (s: Core.subs): bool => {
+  let link = ref(s.firstDep)
+  while link.contents !== None && Int.bitwiseAnd(s.flags, Core.flag_check) !== 0 {
+    switch link.contents {
+    | Some(l) =>
+      ensureComputedFresh(l.subs)
+      link := l.nextDep
+    | None => ()
+    }
+  }
+  Int.bitwiseAnd(s.flags, Core.flag_check) === 0
+}
+
 and sourcesChanged = (s: Core.subs): bool => {
   let changed = ref(false)
   let link = ref(s.firstDep)
@@ -549,7 +567,9 @@ and sourcesChanged = (s: Core.subs): bool => {
 // Retrack a computed (recompute with link reuse)
 let retrackComputed = (s: Core.subs): unit => {
   let oldLevel = s.level
-  if Int.bitwiseAnd(s.flags, Core.flag_check) !== 0 && !sourcesChanged(s) {
+  if (
+    !Core.isDetached(s) && Int.bitwiseAnd(s.flags, Core.flag_check) !== 0 && !checkSources(s)
+  ) {
     // Queued only to see whether it changes, and nothing it read did.
     Core.clearSubsPending(s)
     Core.clearSubsDirty(s)

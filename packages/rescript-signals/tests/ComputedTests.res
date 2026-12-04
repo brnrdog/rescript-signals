@@ -298,6 +298,23 @@ let tests = Suite.make(
       Signal.set(source, 15)
       Assert.combineResults([Assert.equal(runs.contents, 2), Assert.equal(Signal.peek(label), "2")])
     }),
+    Test.make("a computed that detaches while maybe stale still sees a later change", () => {
+      let source = Signal.make(1)
+      let bucket = Computed.make(() => Signal.get(source) / 10, ~equals=(a, b) => a == b)
+      let label = Computed.make(() => Int.toString(Signal.get(bucket)))
+      let watcher = Effect.runWithDisposer(() => {
+        let _ = Signal.get(label)
+        None
+      })
+      // Marked maybe-stale by the write, then detached before anything reads it.
+      Signal.batch(() => {
+        Signal.set(source, 2)
+        watcher.dispose()
+      })
+      // Detached, so nothing tells it about this one.
+      Signal.set(source, 35)
+      Assert.equal(Signal.peek(label), "3")
+    }),
     Test.make("computed equality with array length", () => {
       let items = Signal.make([1, 2, 3])
       let recomputeCount = ref(0)

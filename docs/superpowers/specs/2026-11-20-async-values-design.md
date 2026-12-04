@@ -96,13 +96,20 @@ reaches through a computed that might come out unchanged (one with a custom
 `equals`, or one that is itself only being checked) as dirty plus
 `flag_check`: stale only if a source turns out to have moved. A plain computed
 always counts as changed when it recomputes, so what is behind it is marked
-plainly dirty, as before; a check there would only cost time. Reading a checked computed (and the
-scheduler's queue of `~equals` computeds) first brings its sources up to date
-and compares their versions with the ones it read (`sourcesChanged`); it
-recomputes only if one moved. To make that comparison, a computed now records
-each source's version every time it reads it, where it used to do so only
-while detached. A computed a recompute did change marks its dependents dirty
-for certain, without the check.
+plainly dirty, as before; a check there would only cost time.
+
+A computed whose recompute did change marks its dependents dirty for certain,
+which clears their `flag_check`. So reading a checked computed (and the
+scheduler's queue of `~equals` computeds) brings its sources up to date one by
+one, stopping as soon as its flag is gone (`checkSources`): if the flag
+survives every source, nothing it read moved, and it is marked clean without
+running. No per-read version stamps are needed, so the read path costs what it
+did. A detached computed has no subscriptions for a change to propagate
+through, and keeps the version comparison it already used (`sourcesChanged`).
+
+A first version stored each source's version on every read and compared
+versions instead. It cost 15–25% on the diamond, broad, triangle and
+`cellx1000` benchmarks; the flag check does not.
 
 A property test compares every node with a from-scratch evaluation of the
 graph after each step, so a recompute skipped wrongly shows up as a mismatch
